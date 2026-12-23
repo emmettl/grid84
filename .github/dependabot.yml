@@ -1,19 +1,31 @@
 version: 2
+
+# One pull request a week for npm and one for GitHub Actions, on Monday morning.
+# Security fixes come separately, grouped, as soon as they are found.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Europe/Zurich
     groups:
-      react:
-        patterns: [react, react-dom, '@types/react', '@types/react-dom']
-      tooling:
-        dependency-type: development
-        update-types: [minor, patch]
+      weekly:
+        patterns: ['*']
+      security:
+        applies-to: security-updates
+        patterns: ['*']
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Europe/Zurich
     groups:
-      actions:
+      weekly-actions:
+        patterns: ['*']
+      security-actions:
+        applies-to: security-updates
         patterns: ['*']
