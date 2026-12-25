@@ -4,6 +4,7 @@ import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl'
 // hashed name and hands back the URL, which MapLibre is told to use.
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import type { LngLat } from '../geo/geodesy.ts'
+import { contextLost, watchContext } from './context-loss.ts'
 import { TERRAIN_MIN_ZOOM } from './descent.ts'
 import { createAtlasStyle, TERRAIN_ATTRIBUTION } from './style.ts'
 
@@ -29,6 +30,7 @@ export function createBaseMap(container: HTMLElement, options: BaseMapOptions): 
     attributionControl: { customAttribution: TERRAIN_ATTRIBUTION },
     canvasContextAttributes: { antialias: true },
   })
+  watchContext(map)
   // Dev-only handle for inspecting the live map from the browser console.
   if (import.meta.env.DEV) Object.assign(window, { __grid84: map })
   return map
@@ -42,11 +44,14 @@ export function createBaseMap(container: HTMLElement, options: BaseMapOptions): 
 export function installTerrainSync(map: MapLibreMap): (force?: boolean) => void {
   let enabled = false
   const sync = (force?: boolean) => {
+    // Setting terrain on a map without a style throws; the rebuilt style brings back the terrain it had.
+    if (contextLost(map)) return
     const wanted = force ?? map.getZoom() >= TERRAIN_MIN_ZOOM
     if (wanted === enabled) return
     enabled = wanted
     map.setTerrain(wanted ? { source: 'terrain', exaggeration: 1 } : null)
   }
   map.on('zoomend', () => sync())
+  map.on('style.load', () => sync())
   return sync
 }

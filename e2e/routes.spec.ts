@@ -69,3 +69,40 @@ test('a dense historical grid uses one exposure worker and still computes outcom
   await expect.poll(async () => Number(await outcome.getByRole('progressbar').getAttribute('aria-valuenow')), { timeout: 45_000 }).toBeGreaterThan(0)
   expect(errors).toEqual([])
 })
+
+test('the arcs come back after the browser takes the graphics context away', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto('/#/study/siop62-alert/2')
+  const canvas = page.locator('canvas.maplibregl-canvas')
+  const clock = page.getByRole('region', { name: 'Study clock' })
+  await clock.getByRole('button', { name: 'keep' }).click()
+  const picture = async () => (await canvas.screenshot({ animations: 'disabled' })).toString('base64')
+  // Settle on a held picture that has the flown paths in it.
+  const empty = await picture()
+  await page.getByRole('slider', { name: 'Scrub study time' }).press('End')
+  let before = ''
+  await expect.poll(async () => {
+    const last = before
+    before = await picture()
+    return before !== empty && before === last
+  }, { timeout: 30_000 }).toBe(true)
+
+  await canvas.evaluate(async (element: HTMLCanvasElement) => {
+    const extension = element.getContext('webgl2')!.getExtension('WEBGL_lose_context')!
+    const restored = new Promise((resolve) => element.addEventListener('webglcontextrestored', resolve, { once: true }))
+    extension.loseContext()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    extension.restoreContext()
+    await restored
+  })
+  await expect.poll(async () => (await picture()) === before, { timeout: 30_000 }).toBe(true)
+
+  // The study's clock survived the interruption too.
+  await clock.getByRole('button', { name: 'RESET' }).click()
+  const time = clock.locator('.clock-time')
+  const held = await time.textContent()
+  await clock.getByRole('button', { name: 'RUN' }).click()
+  await expect(time).not.toHaveText(held!)
+  expect(errors).toEqual([])
+})

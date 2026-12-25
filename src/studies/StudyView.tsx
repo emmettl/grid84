@@ -7,6 +7,7 @@ import { advance, formatStudyTime, type ClockState } from '../engine/clock.ts'
 import type { LngLat } from '../geo/geodesy.ts'
 import { geodesicCircle } from '../geo/shapes.ts'
 import { createBaseMap, installTerrainSync } from '../map/base.ts'
+import { addLastingLayer, contextLost } from '../map/context-loss.ts'
 import { installEvidenceLayers, setSourceData, SOURCES, type EvidenceFeature } from '../map/evidence-layers.ts'
 import { ALARM_HATCH, ensureAlarmHatch } from '../map/hatch.ts'
 import { useFold } from '../hud/collapse.ts'
@@ -493,10 +494,10 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
       layer.setFade({ enabled: trailsRef.current === 'fade' })
       if (glTracks) layer.setScene(prepareTracks(trackSpecs(study)))
       else setSourceData(map, SOURCES.paths, statics.paths)
-      map.addLayer(layer, 'ev-areas-fill')
+      addLastingLayer(map, layer, 'ev-areas-fill')
       trackLayer.current = layer
       const flashes = new TrackLayer('ev-flash-gl')
-      map.addLayer(flashes, 'ev-vehicles-glow')
+      addLastingLayer(map, flashes, 'ev-vehicles-glow')
       flashLayer.current = flashes
       // Outlines the study carries, such as a target's boundary, under the effects.
       if (study.overlays && study.overlays.length > 0) {
@@ -598,6 +599,12 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
     const perf = { ticks: 0, updateMs: 0, maxUpdateMs: 0, renderer: glTracks ? 'webgl' : 'geojson' }
     if (import.meta.env.DEV) Object.assign(window, { __grid84Perf: perf })
     const tick = (now: number) => {
+      // Hold the study while the map has no graphics context: nothing could be drawn, and source updates would be lost.
+      if (mapRef.current && contextLost(mapRef.current)) {
+        last = now
+        frame = requestAnimationFrame(tick)
+        return
+      }
       // Slow frames must not slow the study clock: allow up to a second of wall time per frame.
       const dt = Math.min(1, (now - last) / 1_000)
       last = now
