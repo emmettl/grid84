@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Study } from './study.ts'
-import { StudyView, type LoopResult } from './StudyView.tsx'
+import type { StudyResult } from '../engine/sums.ts'
+import { StudyView } from './StudyView.tsx'
 import { ALERT_FORCE, forceForOption } from './siop62/alert-force.ts'
 import { cubaGeneral } from './cuba62/crisis.ts'
 import { defcon3Execute } from './defcon3/posture.ts'
@@ -43,7 +44,7 @@ const fmt = (v: number | null) => (v === null ? '—' : v < 1_000_000 ? Math.rou
 
 export function LoopView() {
   const [index, setIndex] = useState(0)
-  const [result, setResult] = useState<LoopResult | null>(null)
+  const [result, setResult] = useState<StudyResult | null>(null)
   const [run, setRun] = useState(0)
   const timer = useRef<number | null>(null)
   const scenario = SCENARIOS[index % SCENARIOS.length]
@@ -56,7 +57,7 @@ export function LoopView() {
     }
   }, [])
 
-  const onFinished = (r: LoopResult) => {
+  const onFinished = (r: StudyResult) => {
     setResult(r)
     timer.current = window.setTimeout(() => {
       setResult(null)
