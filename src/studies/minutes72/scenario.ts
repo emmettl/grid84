@@ -751,8 +751,10 @@ function salvoStudy(): Study {
       through.push(effect.name)
     }
   })
-  events.push({ time: strike.summary.firstDetonation, text: `THE FIRST WARHEAD ARRIVES · ${through.length} OF ${total} THROUGH, ${killed} KILLED, ${total - engaged} NEVER ENGAGED` })
-  events.push({ time: strike.summary.lastDetonation, text: `LAST ARRIVAL · ${through.slice(0, 6).map((n) => n.toUpperCase()).join(', ')}${through.length > 6 ? ` AND ${through.length - 6} MORE` : ''}` })
+  // The arrivals of the ones that got through: the strike's own first and last are of warheads the interceptors may have stopped.
+  const arrivals = entities.flatMap((e) => (e.kind === 'effect' ? [e.time] : []))
+  events.push({ time: arrivals.length > 0 ? Math.min(...arrivals) : strike.summary.firstDetonation, text: `THE FIRST WARHEAD ARRIVES · ${through.length} OF ${total} THROUGH, ${killed} KILLED, ${total - engaged} NEVER ENGAGED` })
+  events.push({ time: arrivals.length > 0 ? Math.max(...arrivals) : strike.summary.lastDetonation, text: `LAST ARRIVAL · ${through.slice(0, 6).map((n) => n.toUpperCase()).join(', ')}${through.length > 6 ? ` AND ${through.length - 6} MORE` : ''}` })
   events.sort((a, b) => a.time - b.time)
   return {
     id: '72-minutes-salvo',

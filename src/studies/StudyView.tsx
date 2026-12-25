@@ -2,8 +2,9 @@ import { OutcomePanel } from './OutcomePanel.tsx'
 import { ProvenancePanel } from './ProvenancePanel.tsx'
 import { fmt, STAY_HOURS, type Outcomes, type FalloutOutcomes, type Unions } from './readouts.ts'
 import { Marker, type ExpressionSpecification, type Map as MapLibreMap } from 'maplibre-gl'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { advance, formatStudyTime, type ClockState } from '../engine/clock.ts'
+import { stepAt, stepFrom, timelineOf, zoomForFrame, type StepCamera } from '../engine/timeline.ts'
 import type { LngLat } from '../geo/geodesy.ts'
 import { geodesicCircle } from '../geo/shapes.ts'
 import { createBaseMap, installTerrainSync } from '../map/base.ts'
@@ -11,6 +12,7 @@ import { installEvidenceLayers, setSourceData, SOURCES, type EvidenceFeature } f
 import { ALARM_HATCH, ensureAlarmHatch } from '../map/hatch.ts'
 import { useFold } from '../hud/collapse.ts'
 import { ReadingSheet } from '../hud/sheets.tsx'
+import { Timeline } from './Timeline.tsx'
 import { TrackLayer, TRAIL_FADE_SECONDS, TRAIL_HOLD_SECONDS } from '../map/track-layer.ts'
 import { prepareTracks, type TrackSpec } from '../map/track-scene.ts'
 import { applyBands, bandPopulations, OTA_BANDS, outcome, radiusForPsi, type Burst } from '../models/casualties.ts'
@@ -21,7 +23,7 @@ import { ExposureService } from '../models/exposure-service.ts'
 import type { UnionDetonation } from '../models/exposure.ts'
 import { EvidenceLegend } from './EvidenceLegend.tsx'
 import { busIdOf, launchedFrom, missileOf } from './missile.ts'
-import type { Entity, LabelAnchor, Study } from './study.ts'
+import type { CameraMove, Entity, LabelAnchor, Study } from './study.ts'
 
 const RATES = [1, 10, 60, 600, 3_600]
 /**
@@ -94,21 +96,23 @@ function reticle(map: MapLibreMap, position: LngLat): void {
  * leaves — it returns no camera rather than a bad one, and the move silently
  * does not happen. So the padding is clamped to leave at least two fifths of
  * each axis: the camera then frames the box a little off-centre rather than
- * not at all, which is the better failure.
+ * not at all, which is the better failure. A phone's panels are above and below
+ * the map and leave it a band less than that; there the band is what is framed,
+ * because anything outside it is behind a panel.
  */
 function fitPadding(map: MapLibreMap): { top: number; bottom: number; left: number; right: number } {
   const pad = clearPadding(map)
   const canvas = map.getCanvas()
   const w = canvas.clientWidth
   const h = canvas.clientHeight
-  const squeeze = (a: number, b: number, extent: number) => {
-    const allowed = extent * 0.6
+  const squeeze = (a: number, b: number, extent: number, share = 0.6) => {
+    const allowed = extent * share
     if (a + b <= allowed || a + b === 0) return [a, b] as const
     const k = allowed / (a + b)
     return [Math.round(a * k), Math.round(b * k)] as const
   }
   const [left, right] = squeeze(pad.left, pad.right, w)
-  const [top, bottom] = squeeze(pad.top, pad.bottom, h)
+  const [top, bottom] = squeeze(pad.top, pad.bottom, h, w <= 700 ? 0.82 : 0.6)
   return { top, bottom, left, right }
 }
 
@@ -159,7 +163,68 @@ function clearPadding(map: MapLibreMap): { top: number; bottom: number; left: nu
   // Stacked: the panels above and below whatever middle band is left.
   const top = Math.max(0, ...panels.filter((el) => el.getBoundingClientRect().bottom < box.top + h * 0.5).map((el) => el.getBoundingClientRect().bottom - box.top))
   const bottom = Math.max(0, ...panels.filter((el) => el.getBoundingClientRect().top > box.top + h * 0.5).map((el) => box.bottom - el.getBoundingClientRect().top))
-  return { top: Math.min(Math.round(top) + margin, Math.round(h * 0.4)), bottom: Math.min(Math.round(bottom) + margin, Math.round(h * 0.4)), left: margin, right: margin }
+  // Each up to a little over half: the readout sheet alone is that tall with the navigation under it.
+  return { top: Math.min(Math.round(top) + margin, Math.round(h * 0.56)), bottom: Math.min(Math.round(bottom) + margin, Math.round(h * 0.56)), left: margin, right: margin }
+}
+
+/** A detonation or two is worth a flash when the reader steps onto it; a thousand is not. */
+const MAX_STEP_FLASHES = 60
+
+/**
+ * Fly to a camera a study wrote.
+ *
+ * Fit the points that matter into the part of the map the panels leave clear.
+ * Two things can stop that working and both have to be handled, because a
+ * study's camera is data and data must not be able to stop the engine.
+ *
+ * The panels can leave too little canvas: on a wide screen they take nine
+ * hundred pixels of a fourteen hundred pixel map, and a box spanning
+ * seventy-five degrees of longitude does not go into what is left. MapLibre
+ * answers that by returning no camera at all rather than by throwing, so the
+ * result is checked and not merely tried. And under the globe projection a box
+ * spanning much of a hemisphere makes it throw from inside fitBounds.
+ *
+ * Either way the fallback flies to the stated centre at a zoom that actually
+ * frames the box, rather than at the camera's zoom, which for a fitted move is
+ * only the cap on how close it may go.
+ */
+function flyCamera(map: MapLibreMap, c: CameraMove, durationMs = c.durationMs ?? 4_000): void {
+  const duration = reducedMotion() ? 0 : durationMs
+  const padding = fitPadding(map)
+  if (c.fit && c.fit.length > 1) {
+    const lons = c.fit.map((p) => p[0])
+    const lats = c.fit.map((p) => p[1])
+    const box: [[number, number], [number, number]] = [
+      [Math.min(...lons), Math.min(...lats)],
+      [Math.max(...lons), Math.max(...lats)],
+    ]
+    // Absolute, because the map already carries the panels' padding and would otherwise add it a second time and find no room.
+    const options = { padding, pitch: c.pitch ?? 0, bearing: c.bearing ?? 0, duration, maxZoom: c.zoom, essential: true, absolutePadding: true }
+    try {
+      if (map.cameraForBounds(box, options)) {
+        map.fitBounds(box, options)
+        return
+      }
+    } catch {
+      // the stated centre will do
+    }
+  }
+  const zoom = c.fit && c.fit.length > 1 ? Math.min(c.zoom, zoomForSpan(map, c.fit)) : c.zoom
+  map.flyTo({ center: [c.center[0], c.center[1]], zoom, padding, pitch: c.pitch ?? 0, bearing: c.bearing ?? 0, duration, essential: true })
+}
+
+function reducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/** Fly to the camera of a step on the timeline, whichever way it came by it. */
+function flyToStep(map: MapLibreMap, camera: StepCamera, view: Study['view'], durationMs?: number): void {
+  if (camera.kind === 'authored') return flyCamera(map, camera.move, durationMs)
+  if (camera.kind === 'opening') return flyCamera(map, { center: view.center, zoom: view.zoom }, durationMs ?? 2_000)
+  const pad = fitPadding(map)
+  const canvas = map.getCanvas()
+  const clear = Math.min(canvas.clientWidth - pad.left - pad.right, canvas.clientHeight - pad.top - pad.bottom)
+  flyCamera(map, { center: camera.frame.center, zoom: zoomForFrame(camera.frame, clear) }, durationMs ?? 3_000)
 }
 
 /** Studies with more tracks than this draw them through the WebGL layer instead of GeoJSON sources. */
@@ -358,13 +423,28 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
   const unionCount = useRef<Record<'attacker' | 'defender', number>>({ attacker: 0, defender: 0 })
   const [unions, setUnions] = useState<Unions>({})
   const unionPlumes = useRef<Record<'attacker' | 'defender', number>>({ attacker: 0, defender: 0 })
+  /** The latest study time anything has been counted up to; the clock behind it means the count is of things that have not happened. */
+  const countedTo = useRef(Number.NEGATIVE_INFINITY)
+  /** Raised when the count is thrown away, so an answer still on its way from the worker is not added to the next one. */
+  const countEpoch = useRef(0)
   const resetUnions = () => {
     unionQueue.current = { attacker: [], defender: [] }
     unionCount.current = { attacker: 0, defender: 0 }
     unionPlumes.current = { attacker: 0, defender: 0 }
+    unionBusy.current = { attacker: false, defender: false }
     setUnions({})
     const service = exposureService.current
     if (service) for (const side of ['attacker', 'defender'] as const) service.unionReset(side).catch(() => undefined)
+  }
+  const clearCount = () => {
+    countEpoch.current += 1
+    countedTo.current = Number.NEGATIVE_INFINITY
+    computed.current.clear()
+    falloutComputed.current.clear()
+    falloutStage.current.clear()
+    setOutcomes({})
+    setFalloutOutcomes({})
+    resetUnions()
   }
   const [falloutOutcomes, setFalloutOutcomes] = useState<FalloutOutcomes>({})
   /** The stage each plume's count has been carried to, hours after its burst. */
@@ -411,7 +491,23 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
   useEffect(() => {
     boundsRef.current = bounds
   }, [bounds])
-  const initialClock: ClockState = { time: (study.startTime ?? Math.max(study.bounds.start, -600)), playing: !!loop || !!autoplay, rate: loop?.rate ?? autoplay?.rate ?? 60 }
+  const openingTime = study.startTime ?? Math.max(study.bounds.start, -600)
+  const steps = useMemo(() => timelineOf(study, bounds, openingTime), [study, bounds, openingTime])
+  const stepsRef = useRef(steps)
+  /** The step whose camera the map is on, so that dragging within one leaves the reader's own view alone. */
+  const cameraStep = useRef(steps[0]?.camera.kind === 'opening' ? 0 : -1)
+  useEffect(() => {
+    stepsRef.current = steps
+  }, [steps])
+  const followStep = useCallback((index: number, durationMs?: number, force = false) => {
+    const map = mapRef.current
+    const step = stepsRef.current[Math.max(0, index)]
+    if (!map || !step) return
+    if (!force && step.cameraFrom === cameraStep.current) return
+    cameraStep.current = step.cameraFrom
+    flyToStep(map, step.camera, study.view, durationMs)
+  }, [study.view])
+  const initialClock: ClockState = { time: openingTime, playing: !!loop || !!autoplay, rate: loop?.rate ?? autoplay?.rate ?? 60 }
   const clockRef = useRef<ClockState>(initialClock)
   const [clock, setClock] = useState<ClockState>(initialClock)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -593,6 +689,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
     let lastSeparations = 0
     let padKey = ''
     let lastPad = 0
+    let countAfter = 0
     let appearedRings: EvidenceFeature[] = []
     let ringsKey = ''
     const perf = { ticks: 0, updateMs: 0, maxUpdateMs: 0, renderer: glTracks ? 'webgl' : 'geojson' }
@@ -608,47 +705,14 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
       const map = mapRef.current
       if (map && changed) {
         // Camera moves fire when the running clock crosses their event; scrubbing does not fly.
-        for (const event of study.events) {
-          if (event.camera && previous.time < event.time && next.time >= event.time) {
-            const c = event.camera
-            // Fit the points that matter into the part of the map the panels
-            // leave clear. Two things can stop that working and both have to
-            // be handled, because a study's camera is data and data must not
-            // be able to stop the engine.
-            //
-            // The panels can leave too little canvas: on a wide screen they
-            // take nine hundred pixels of a fourteen hundred pixel map, and a
-            // box spanning seventy-five degrees of longitude does not go into
-            // what is left. MapLibre answers that by returning no camera at
-            // all rather than by throwing, so the result is checked and not
-            // merely tried. And under the globe projection a box spanning much
-            // of a hemisphere makes it throw from inside fitBounds.
-            //
-            // Either way the fallback flies to the stated centre at a zoom
-            // that actually frames the box, rather than at the camera's zoom,
-            // which for a fitted move is only the cap on how close it may go.
-            const flown = (() => {
-              if (!c.fit || c.fit.length < 2) return false
-              const lons = c.fit.map((p) => p[0])
-              const lats = c.fit.map((p) => p[1])
-              const bounds: [[number, number], [number, number]] = [
-                [Math.min(...lons), Math.min(...lats)],
-                [Math.max(...lons), Math.max(...lats)],
-              ]
-              const options = { padding: fitPadding(map), pitch: c.pitch ?? 0, bearing: c.bearing ?? 0, duration: c.durationMs ?? 4_000, maxZoom: c.zoom, essential: true }
-              try {
-                if (!map.cameraForBounds(bounds, options)) return false
-                map.fitBounds(bounds, options)
-                return true
-              } catch {
-                return false
-              }
-            })()
-            if (!flown) {
-              const zoom = c.fit && c.fit.length > 1 ? Math.min(c.zoom, zoomForSpan(map, c.fit)) : c.zoom
-              map.flyTo({ center: [c.center[0], c.center[1]], zoom, pitch: c.pitch ?? 0, bearing: c.bearing ?? 0, duration: c.durationMs ?? 4_000, essential: true })
-            }
+        if (loopRef.current) {
+          // The loop drifts round the Earth and moves only for the cameras a study wrote.
+          for (const event of study.events) {
+            if (event.camera && previous.time < event.time && next.time >= event.time) flyCamera(map, event.camera)
           }
+        } else {
+          const at = stepAt(stepsRef.current, next.time)
+          if (at >= 0 && at > stepAt(stepsRef.current, previous.time)) followStep(at)
         }
       }
       // Cheap when unchanged; keeps terrain honest even if MapLibre never reports the fly-to ending.
@@ -658,9 +722,10 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
       // actually be seen. Without this the target sits in the middle of the
       // canvas and the log, which grows as the study runs, stands over it.
       // Recomputed a couple of times a second, and only written when it moves.
-      if (map && now - lastPad > 400) {
+      // Not during a flight: writing the padding is a jump, and a jump stops the camera where it is.
+      if (map && now - lastPad > 400 && !map.isMoving()) {
         lastPad = now
-        const pad = clearPadding(map)
+        const pad = fitPadding(map)
         const k = `${pad.top}:${pad.bottom}:${pad.left}:${pad.right}`
         if (k !== padKey) {
           padKey = k
@@ -718,8 +783,16 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
       const refreshSources = !primed.current || now - lastSources > 66
       let updated = false
       const updateStart = performance.now()
+      // The clock has gone back behind something already counted. The dead of a
+      // detonation that has not happened yet are not shown: the count is thrown
+      // away and taken again from here, once the clock stops going back.
+      if (next.time < countedTo.current - 0.5) {
+        clearCount()
+        countAfter = now + 300
+      }
+      const counting = now >= countAfter
       if (map && (changed || !primed.current) && refreshSources) {
-        primed.current = true
+        primed.current = counting
         lastSources = now
         updated = true
         const timed = timedFeatures(study, next.time, burstRef.current, selectedRef.current, !glTracks)
@@ -797,8 +870,10 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
               else if (!due && marker.getElement().isConnected) marker.remove()
             }
             const service = exposureService.current
-            if (due && service && service.grid && !computed.current.has(e.id)) {
+            if (due && counting && service && service.grid && !computed.current.has(e.id)) {
               computed.current.add(e.id)
+              countedTo.current = Math.max(countedTo.current, e.time)
+              const epoch = countEpoch.current
               const yieldKt = e.effects.yieldKt
               const mode = modeOf(e, burstRef.current)
               const rings = [...OTA_BANDS.map((b) => ({ key: b.key, radius: radiusForPsi(yieldKt, b.minPsi, mode) })), { key: 'fire', radius: thirdDegreeBurnRadiusMetres(yieldKt) }]
@@ -807,12 +882,13 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
               service
                 .exposure({ center: e.center, rings, subsamples: 4 })
                 .then((result) => {
+                  if (epoch !== countEpoch.current) return
                   const bands = applyBands(bandPopulations(result.within))
                   setOutcomes((prev) => ({ ...prev, [e.id]: { ...outcome(bands, result.within.fire ?? 0), grid: gridName } }))
                 })
                 .catch((error) => {
                   console.warn('exposure failed', error)
-                  computed.current.delete(e.id)
+                  if (epoch === countEpoch.current) computed.current.delete(e.id)
                 })
             }
             // The fallout count is carried forward as the dose accumulates: the plume reaches further and the people
@@ -820,9 +896,11 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
             // Stages while the study runs; at its end the count is carried out to a month, which the readout labels.
             const atEnd = next.time >= bounds.end - 1
             const stageHours = e.fallout ? (atEnd ? STAY_HOURS : FALLOUT_STAGES.filter((hrs) => hrs <= Math.min((next.time - e.time) / 3_600, e.fallout!.untilHours)).pop()) : undefined
-            if (burstRef.current === 'surface' && e.fallout && service && service.grid && stageHours !== undefined && stageHours > (falloutStage.current.get(e.id) ?? 0)) {
+            if (counting && burstRef.current === 'surface' && e.fallout && service && service.grid && stageHours !== undefined && stageHours > (falloutStage.current.get(e.id) ?? 0)) {
               const first = !falloutStage.current.has(e.id)
               falloutStage.current.set(e.id, stageHours)
+              countedTo.current = Math.max(countedTo.current, atEnd ? bounds.end : e.time + stageHours * 3_600)
+              const epoch = countEpoch.current
               falloutComputed.current.add(e.id)
               const f = e.fallout
               const contours = plume({ center: e.center, yieldKt: e.effects.yieldKt, fissionFraction: f.fissionFraction, windMph: f.windMph, downwindBearingDeg: f.downwindBearingDeg, untilHours: stageHours, shearDeg: f.shearDeg, terrainFactor: f.terrainFactor, reachedHours: stageHours })
@@ -832,11 +910,15 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
               if (first) unionPlumes.current[plumeSide] += 1
               service
                 .unionPlumes(plumeSide, e.id, contours.map((c) => ({ ring: c.ring, doseMidRads: c.doseMidRads })), BAND_FRACTIONS)
-                .then((totals) => setUnions((prev) => ({ ...prev, [plumeSide]: { totals, detonations: unionCount.current[plumeSide], plumes: unionPlumes.current[plumeSide] } })))
+                .then((totals) => {
+                  if (epoch !== countEpoch.current) return
+                  setUnions((prev) => ({ ...prev, [plumeSide]: { totals, detonations: unionCount.current[plumeSide], plumes: unionPlumes.current[plumeSide] } }))
+                })
                 .catch((error) => console.warn('plume union failed', error))
               service
                 .polygons(contours.map((c) => ({ key: c.key, ring: c.ring })))
                 .then((r) => {
+                  if (epoch !== countEpoch.current) return
                   let dead = 0
                   for (let i = 0; i < contours.length; i += 1) {
                     const inner = i > 0 ? (r.within[contours[i - 1].key] ?? 0) : 0
@@ -847,6 +929,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
                 })
                 .catch((error) => {
                   console.warn('fallout exposure failed', error)
+                  if (epoch !== countEpoch.current) return
                   falloutComputed.current.delete(e.id)
                   falloutStage.current.delete(e.id)
                 })
@@ -872,14 +955,16 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
           unionBusy.current[side] = true
           unionCount.current[side] += batch.length
           const detonations = unionCount.current[side]
+          const epoch = countEpoch.current
           unionService
             .union(side, batch, BAND_FRACTIONS)
             .then((totals) => {
+              if (epoch !== countEpoch.current) return
               setUnions((prev) => ({ ...prev, [side]: { totals, detonations, plumes: unionPlumes.current[side] } }))
             })
             .catch((error) => console.warn('union failed', error))
             .finally(() => {
-              unionBusy.current[side] = false
+              if (epoch === countEpoch.current) unionBusy.current[side] = false
             })
         }
       }
@@ -897,7 +982,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [ready, study, statics, glTracks, buses, bounds.end])
+  }, [ready, study, statics, glTracks, buses, bounds.end, followStep])
 
   const setClockState = (patch: Partial<ClockState>) => {
     clockRef.current = { ...clockRef.current, ...patch }
@@ -934,6 +1019,35 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
     return () => window.clearTimeout(grace)
   }, [clock.playing, clock.time, bounds.end, sums, unions, study])
 
+  const rewind = () => {
+    setClockState({ time: openingTime, playing: false })
+    clearCount()
+    terrainSync.current?.(false)
+    cameraStep.current = 0
+    if (mapRef.current) flyCamera(mapRef.current, { center: study.view.center, zoom: study.view.zoom }, 2_000)
+  }
+
+  /** Dragging stops the clock and takes the camera to whatever it is passing. */
+  const scrub = (time: number) => {
+    setClockState({ time, playing: false })
+    followStep(stepAt(steps, time), 900)
+  }
+
+  /** Stepping lands on an event, camera and all; a running clock runs on from there. */
+  const step = (direction: 1 | -1) => {
+    const to = stepFrom(steps, clockRef.current.time, direction)
+    if (to === null) return
+    const { time } = steps[to]
+    setClockState({ time })
+    followStep(to, undefined, true)
+    if (!steps[to].detonation) return
+    const due = study.entities.filter((e): e is Extract<Entity, { kind: 'effect' }> => e.kind === 'effect' && Math.abs(e.time - time) <= 2)
+    for (const e of due.slice(0, MAX_STEP_FLASHES)) {
+      flashLayer.current?.flash(e.center[0], e.center[1], 40 + 24 * Math.log10(Math.max(1, e.effects.yieldKt)))
+      if (!e.compact && mapRef.current) detonationBurst(mapRef.current, e.center, e.effects.yieldKt)
+    }
+  }
+
   // Per-target outcome lines only for small studies; a large one reports through the aggregate panel.
   const outcomeEvents = study.entities.flatMap((e) => {
     if (e.kind !== 'effect' || effectCount > 20) return []
@@ -957,15 +1071,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
   const switchBurst = (mode: Burst) => {
     burstRef.current = mode
     setBurst(mode)
-    setClockState({ time: (study.startTime ?? Math.max(study.bounds.start, -600)), playing: false })
-    computed.current.clear()
-    falloutComputed.current.clear()
-    falloutStage.current.clear()
-    setOutcomes({})
-    setFalloutOutcomes({})
-    resetUnions()
-    terrainSync.current?.(false)
-    mapRef.current?.flyTo({ center: [study.view.center[0], study.view.center[1]], zoom: study.view.zoom, pitch: 0, bearing: 0, duration: 2_000, essential: true })
+    rewind()
   }
 
   return (
@@ -979,7 +1085,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
           <span>{study.subtitle}</span>
         </header>
 
-        <section className="clock" aria-label="Study clock">
+        <section className={`clock${fold.folded ? ' is-folded' : ''}`} aria-label="Study clock">
           <div className="clock-time">{formatStudyTime(clock.time)}</div>
           <div className="clock-controls">
             {/* While the clock is stopped this is the thing to press, and it says so. */}
@@ -988,31 +1094,21 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
             </button>
             {/* A study may open at a rate of its own, such as the atlas strike at twenty; it gets a button of its own so the running rate is always lit. */}
             {(RATES.includes(clock.rate) ? RATES : [...RATES, clock.rate].sort((a, b) => a - b)).map((rate) => (
-              <button key={rate} type="button" className={clock.rate === rate ? 'is-active' : ''} onClick={() => setClockState({ rate })}>
+              <button key={rate} type="button" className={`clock-rate${clock.rate === rate ? ' is-active' : ''}`} onClick={() => setClockState({ rate })}>
                 {rate}×
               </button>
             ))}
             <button
               type="button"
-              onClick={() => {
-                setClockState({ time: (study.startTime ?? Math.max(study.bounds.start, -600)), playing: false })
-                computed.current.clear()
-                falloutComputed.current.clear()
-                falloutStage.current.clear()
-                setOutcomes({})
-                setFalloutOutcomes({})
-                resetUnions()
-                terrainSync.current?.(false)
-                mapRef.current?.flyTo({ center: [study.view.center[0], study.view.center[1]], zoom: study.view.zoom, pitch: 0, bearing: 0, duration: 2_000, essential: true })
-              }}
+              className="clock-reset"
+              onClick={rewind}
             >
               RESET
             </button>
-            {(glTracks || hasSurfaceOption || study.variants) && (
-              <button type="button" className={`panel-fold-toggle${fold.folded ? '' : ' is-active'}`} aria-expanded={!fold.folded} onClick={fold.toggle}>
-                {fold.label}
-              </button>
-            )}
+            {/* On a phone the rates fold away with the rest, so there is always something behind this there. */}
+            <button type="button" className={`panel-fold-toggle${fold.folded ? '' : ' is-active'}${glTracks || hasSurfaceOption || study.variants ? '' : ' is-phone-only'}`} aria-expanded={!fold.folded} onClick={fold.toggle}>
+              {fold.label}
+            </button>
           </div>
           <div className={`panel-fold${fold.folded ? ' is-folded' : ''}`}>
           {(glTracks || hasSurfaceOption) && (
@@ -1060,19 +1156,7 @@ export function StudyView({ study, loop, autoplay }: { study: Study; loop?: Loop
             </div>
           )}
           </div>
-          <input
-            type="range"
-            min={bounds.start}
-            max={bounds.end}
-            step={1}
-            value={clock.time}
-            aria-label="Scrub study time"
-            onChange={(event) => setClockState({ time: Number(event.target.value), playing: false })}
-          />
-          <div className="clock-bounds">
-            <span>{formatStudyTime(bounds.start)}</span>
-            <span>{formatStudyTime(bounds.end)}</span>
-          </div>
+          <Timeline steps={steps} bounds={bounds} time={clock.time} onScrub={scrub} onStep={step} />
         </section>
 
         {/* On a phone these become one bottom sheet so the map keeps the middle of the screen; on a wide screen the wrapper is not a box at all and the grid places each panel itself. */}

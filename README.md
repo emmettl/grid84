@@ -70,6 +70,8 @@ Architecturally, it could begin innocently as a generic consequence-overlay syst
 
 Use Node 24 or later and npm 11.21.1. Run `npm ci`, then `npm run dev` for the site at `http://127.0.0.1:4184/`: the front page at `#/`, the chronicle at `#/chronicle` with the posture atlas at `#/chronicle/posture`, the loop at `#/loop`, WOPR at `#/wopr`, the atlas at `#/atlas` (type a place and the strike console vectors a strike onto it, and `#/atlas/strike/<osm id>` re-runs one from a link; see [docs/STRIKE.md](docs/STRIKE.md)), the studies under `#/study/` and the labs under `#/lab/`.
 
+A study is read along its own events. The buttons either side of the current event step to the one before or after and take the camera with them, and the slider gives every gap between two events the same room, so fifteen minutes of flight are not lost in two days of fallout. The steps, their cameras and the scale are pure functions in `src/engine/timeline.ts`. The outcome counts only what has gone off by the time on the clock, in whichever direction the reader got there.
+
 - `npm run typecheck`, `npm run lint` and `npm test` verify the workspace.
 - `npm run build` writes the static site to `dist/`.
 - Browser regressions: run `npx playwright install chromium`, then `npm run build` and `npm run test:e2e`. These exercise the production bundle with synthetic population and service responses, covering provenance, phone/tablet scrolling and the atlas strike flow without relying on live services. Failure screenshots and traces go in `test-results/`.

@@ -1,0 +1,157 @@
+/* ---------- The timeline: a study's events, stepped through or dragged along ---------- */
+
+.timeline {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.timeline-steps {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  align-items: stretch;
+  gap: 0.6rem;
+}
+
+.timeline-steps button {
+  min-height: 2.75rem;
+  border: 1px solid rgba(141, 250, 255, 0.35);
+  background: transparent;
+  color: var(--cyan);
+  font: inherit;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.timeline-steps button:hover:not(:disabled),
+.timeline-steps button:focus-visible {
+  color: var(--ink);
+  border-color: var(--cyan);
+  outline: none;
+}
+
+.timeline-steps button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Two lines of the event and no more: the height must not change as the clock runs, or everything under it moves. */
+.timeline-now {
+  display: grid;
+  align-content: center;
+  gap: 0.15rem;
+  height: 3.3rem;
+  margin: 0;
+}
+
+.timeline-now span {
+  color: var(--muted);
+  font-size: 0.56rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.timeline-now strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink);
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.timeline-now.is-detonation strong {
+  color: #ff8a7a;
+}
+
+.timeline-track {
+  position: relative;
+  padding-bottom: 0.45rem;
+}
+
+.timeline-track input[type='range'] {
+  display: block;
+  touch-action: pan-y;
+}
+
+/* Inset by half a thumb at each end, because that is where the thumb's own centre starts and stops. */
+.timeline-ticks {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 0.35rem;
+  pointer-events: none;
+}
+
+.timeline-ticks i {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 100%;
+  background: rgba(141, 250, 255, 0.35);
+}
+
+.timeline-ticks i.is-past {
+  background: var(--green);
+}
+
+.timeline-ticks i.is-detonation {
+  width: 2px;
+  margin-left: -0.5px;
+  background: #ff6b61;
+}
+
+.panel-fold-toggle.is-phone-only {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .panel-fold-toggle.is-phone-only {
+    display: revert;
+  }
+
+  /* The rate is set once; stepping is what a thumb is for. Folded, the rates give their row to the steps. */
+  .clock.is-folded .clock-rate:not(.is-active),
+  .clock.is-folded .clock-reset {
+    display: none;
+  }
+
+  /* And with what is left the clock and its buttons share one, which the map gets back. */
+  .clock.is-folded {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .clock.is-folded > * {
+    grid-column: 1 / -1;
+  }
+
+  .clock.is-folded > .clock-time {
+    grid-column: 1;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+  }
+
+  .clock.is-folded > .clock-time + .clock-controls {
+    grid-column: 2;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+
+  .clock.is-folded > .panel-fold.is-folded {
+    display: none;
+  }
+
+  .timeline-now strong {
+    font-size: 0.72rem;
+  }
+
+  .timeline-track input[type='range'] {
+    height: 1.75rem;
+  }
+}
