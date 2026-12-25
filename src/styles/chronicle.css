@@ -11,8 +11,7 @@
 .study-hud--loop .legend,
 .study-hud--loop .aggregate,
 .study-hud--loop .clock-controls,
-.study-hud--loop .clock-bounds,
-.study-hud--loop .clock input[type='range'],
+.study-hud--loop .timeline,
 .study-hud--loop .study-brand > span:first-child {
   display: none;
 }

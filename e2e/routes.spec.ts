@@ -67,6 +67,11 @@ test('a dense historical grid uses one exposure worker and still computes outcom
   await expect.poll(() => page.workers().filter((worker) => worker.url().includes('exposure.worker')).length).toBe(1)
   await page.getByRole('slider', { name: 'Scrub study time' }).press('End')
   await expect.poll(async () => Number(await outcome.getByRole('progressbar').getAttribute('aria-valuenow')), { timeout: 45_000 }).toBeGreaterThan(0)
+  // Nothing has gone off when the study opens, so going back there leaves nobody counted, by either method.
+  await page.getByRole('slider', { name: 'Scrub study time' }).press('Home')
+  await expect(outcome.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
+  await expect(outcome.locator('.two-numbers strong').first()).toHaveText('0')
+  await expect(outcome).not.toContainText('in the union')
   expect(errors).toEqual([])
 })
 
