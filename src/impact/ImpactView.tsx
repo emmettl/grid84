@@ -6,6 +6,7 @@ import { geodesicCircle } from '../geo/shapes.ts'
 import { createBaseMap, installTerrainSync } from '../map/base.ts'
 import { installEvidenceLayers, setSourceData, SOURCES, type EvidenceFeature } from '../map/evidence-layers.ts'
 import { installTargetBounds, setTargetBounds } from '../map/target-bounds.ts'
+import { addLastingLayer } from '../map/context-loss.ts'
 import { TrackLayer } from '../map/track-layer.ts'
 import { prepareTracks } from '../map/track-scene.ts'
 import { arrivalBearing, REENTRY_SECONDS, reentrySpec } from './reentry.ts'
@@ -103,7 +104,7 @@ export function ImpactView() {
       installEvidenceLayers(map)
       const layer = new TrackLayer('impact-tracks-gl')
       layer.setFade({ enabled: false })
-      map.addLayer(layer)
+      addLastingLayer(map, layer)
       layerRef.current = layer
       pad()
     })

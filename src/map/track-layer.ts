@@ -355,6 +355,9 @@ export class TrackLayer implements CustomLayerInterface {
   onAdd(map: MapLibreMap, gl: WebGL2RenderingContext): void {
     this.map = map
     this.gl = gl
+    // Added again after a lost context, the old programs and arrays went with it.
+    this.variants.clear()
+    this.view = null
     this.staticBuffer = gl.createBuffer()
     this.indexBuffer = gl.createBuffer()
     this.highlightBuffer = gl.createBuffer()
