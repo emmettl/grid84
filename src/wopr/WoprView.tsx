@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Map as MapLibreMap } from 'maplibre-gl'
 import { createBaseMap, installTerrainSync } from '../map/base.ts'
+import { addLastingLayer } from '../map/context-loss.ts'
 import { TrackLayer } from '../map/track-layer.ts'
 import { prepareTracks } from '../map/track-scene.ts'
 import { salvo } from './arcs.ts'
@@ -138,7 +139,7 @@ export function WoprView() {
       // The same custom layer the studies fly their weapons on, so the arcs here are trajectories and not lines drawn on the ground.
       const layer = new TrackLayer('wopr-tracks-gl')
       layer.setFade({ enabled: true, holdSeconds: 240, spanSeconds: 900, floor: 0 })
-      map.addLayer(layer)
+      addLastingLayer(map, layer)
       trackLayer.current = layer
       pad()
       const spin = () => {

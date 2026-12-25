@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Map as MapLibreMap } from 'maplibre-gl'
 import { createBaseMap, installTerrainSync } from '../map/base.ts'
+import { addLastingLayer } from '../map/context-loss.ts'
 import { TrackLayer } from '../map/track-layer.ts'
 import { prepareTracks } from '../map/track-scene.ts'
 import { chances, rng, type Outcome, type Phase } from '../models/intercept.ts'
@@ -77,7 +78,7 @@ export function InterceptView() {
       sync = installTerrainSync(map)
       const layer = new TrackLayer('intercept-tracks-gl')
       layer.setFade({ enabled: false })
-      map.addLayer(layer)
+      addLastingLayer(map, layer)
       layerRef.current = layer
       pad()
       // The globe turns because a globe that does not is a picture of one,
